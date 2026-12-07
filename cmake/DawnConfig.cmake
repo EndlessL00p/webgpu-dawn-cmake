@@ -1,8 +1,10 @@
 # webgpu-dawn-cmake: find_package(Dawn CONFIG) on an unpacked release archive.
 #
 #   dawn::webgpu_dawn     - the shared library, with webgpu.h, Dawn's headers and WGPU_SHARED_LIBRARY
-#   dawn_copy_runtime(T)  - copies the library, and on Windows dxcompiler.dll, beside target T
+#   dawn_copy_runtime(T)  - copies the library, and on Windows dxcompiler.dll, beside target T; on
+#                           iOS, embeds webgpu_dawn.framework in app T
 #   DAWN_RUNTIME_FILES    - those files, for install rules
+#   DAWN_FRAMEWORK        - on iOS, the webgpu_dawn.framework folder
 #
 # The same names as a source build (this project's CMakeLists.txt). The archive holds one Release
 # build, which serves every configuration of a consumer: the C API does not depend on the C++
@@ -23,12 +25,11 @@ set(DAWN_RUNTIME_FILES "${_DawnLibrary}")
 if(EXISTS "${_DawnRoot}/bin/dxcompiler.dll")
 	list(APPEND DAWN_RUNTIME_FILES "${_DawnRoot}/bin/dxcompiler.dll")
 endif()
+set(DAWN_FRAMEWORK "")
+if(EXISTS "${_DawnRoot}/lib/webgpu_dawn.framework")
+	set(DAWN_FRAMEWORK "${_DawnRoot}/lib/webgpu_dawn.framework")
+endif()
 unset(_DawnLibrary)
 unset(_DawnRoot)
 
-function(dawn_copy_runtime Target)
-	add_custom_command(TARGET ${Target} POST_BUILD
-		COMMAND ${CMAKE_COMMAND} -E copy_if_different ${DAWN_RUNTIME_FILES} "$<TARGET_FILE_DIR:${Target}>"
-		VERBATIM
-	)
-endfunction()
+include("${CMAKE_CURRENT_LIST_DIR}/DawnRuntime.cmake")

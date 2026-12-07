@@ -164,8 +164,9 @@ int main(void)
 		return Fail("wgpuCreateInstance returned null", &State);
 	}
 
-	// CI machines have no GPU: Windows has WARP and Linux has lavapipe, which Dawn reports as
-	// fallback (CPU) adapters, used only when no hardware adapter is found.
+	// CI machines have no GPU: Windows has WARP, Linux has lavapipe and the Android emulator
+	// SwiftShader, which Dawn reports as fallback (CPU) adapters, used only when no hardware adapter
+	// is found. The iOS simulator runs Metal on the Mac's GPU.
 	WGPUAdapter Adapter = RequestAdapter(Instance, &State, 0);
 	if (!Adapter)
 	{

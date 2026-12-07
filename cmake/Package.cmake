@@ -3,13 +3,15 @@
 #
 #   include/            webgpu/webgpu.h, dawn/... (webgpu_cpp.h and the other C++ headers too)
 #   bin/                webgpu_dawn.dll                (Windows)
-#   lib/                webgpu_dawn.lib, libwebgpu_dawn.so or libwebgpu_dawn.dylib
+#   lib/                webgpu_dawn.lib, libwebgpu_dawn.so or libwebgpu_dawn.dylib, or on iOS
+#                       webgpu_dawn.framework/
 #   lib/cmake/Dawn/     DawnTargets*.cmake, DawnConfigVersion.cmake
 #
 # and this file adds:
 #
 #   bin/dxcompiler.dll              DXC (Windows)
 #   lib/cmake/Dawn/DawnConfig.cmake ours, replacing Dawn's: adds dawn_copy_runtime()
+#   lib/cmake/Dawn/DawnRuntime.cmake  dawn_copy_runtime() itself, shared with source builds
 #   LICENSES/                       the licence of everything in the library and of DXC
 
 include(GNUInstallDirs)
@@ -19,7 +21,8 @@ if(DAWN_USE_BUILT_DXC)
 endif()
 
 # After Dawn's rules, so this DawnConfig.cmake replaces the one Dawn installs.
-install(FILES "${CMAKE_CURRENT_LIST_DIR}/DawnConfig.cmake" DESTINATION lib/cmake/Dawn)
+install(FILES "${CMAKE_CURRENT_LIST_DIR}/DawnConfig.cmake" "${CMAKE_CURRENT_LIST_DIR}/DawnRuntime.cmake"
+	DESTINATION lib/cmake/Dawn)
 
 # Licences. Each folder below is built into the library (or, for DXC, shipped beside it); the
 # others Dawn fetches are build tools (jinja2, markupsafe), tests or unused here. Every folder must

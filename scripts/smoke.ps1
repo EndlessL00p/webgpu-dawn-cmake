@@ -11,19 +11,94 @@
 	adapter and compiles a compute pipeline; on Windows it also checks that DXC was used. No release
 	is published without this passing.
 
+	Where it runs:
+	- windows-x64, linux-x64, macos-arm64: on this machine.
+	- iossimulator-arm64: as an app, in an iOS simulator booted for the test (a Mac with Xcode).
+	- android-arm64, android-x64: copied to the device or emulator adb is connected to and run there,
+	  beside the library (the NDK in ANDROID_NDK_ROOT, adb on PATH).
+	- ios-arm64: built and linked, with the framework embedded, but not run: that needs a signed app
+	  on an iPhone. -BuildOnly does the same for any platform.
+
 .PARAMETER Archive
-	The .zip to test.
+	The .zip to test. Its name gives the platform: webgpu-dawn-<version>-<platform>.zip.
+
+.PARAMETER BuildOnly
+	Builds the smoke test against the archive without running it.
 
 .EXAMPLE
 	./scripts/smoke.ps1 -Archive dist/webgpu-dawn-dev-linux-x64.zip
+
+.EXAMPLE
+	./scripts/smoke.ps1 -Archive dist/webgpu-dawn-dev-android-arm64.zip -BuildOnly
 #>
 param(
-	[Parameter(Mandatory)] [string] $Archive
+	[Parameter(Mandatory)] [string] $Archive,
+	[switch] $BuildOnly
 )
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 Set-Location (Join-Path $PSScriptRoot '..')
+
+$Platform = $Platforms | Where-Object { [IO.Path]::GetFileName($Archive) -like "*-$_.zip" } | Select-Object -First 1
+if (-not $Platform) { throw "The archive's name does not end in one of: $($Platforms -join ', ')." }
+Assert-CanBuild $Platform
+if ($Platform -eq 'ios-arm64') { $BuildOnly = $true }
+
+# Runs the smoke test and returns its output, by platform.
+function Invoke-Smoke([string] $Build)
+{
+	if (Test-IosPlatform $Platform)
+	{
+		$App = Join-Path $Build 'smoke.app'
+		# Simulator apps need a signature, ad hoc will do; the framework is signed first, as Xcode does.
+		Invoke-Checked codesign --force --sign - --timestamp=none (Join-Path $App 'Frameworks/webgpu_dawn.framework')
+		Invoke-Checked codesign --force --sign - --timestamp=none $App
+		$Devices = (xcrun simctl list devices available --json | ConvertFrom-Json).devices
+		# Runtimes are named like com.apple.CoreSimulator.SimRuntime.iOS-18-2: the newest first.
+		$Device = $Devices.PSObject.Properties | Where-Object { $_.Name -match 'SimRuntime\.iOS-' } |
+			Sort-Object { [version]((($_.Name -replace '.*iOS-', '') -replace '-', '.') + '.0') } -Descending |
+			ForEach-Object { $_.Value } | Where-Object { $_.name -like 'iPhone*' } | Select-Object -First 1
+		if (-not $Device) { throw 'No iPhone simulator is available: install an iOS simulator runtime with Xcode.' }
+		Write-Host "simulator: $($Device.name) ($($Device.udid))"
+		$Booted = $Device.state -eq 'Booted'
+		if (-not $Booted) { Invoke-Checked xcrun simctl boot $Device.udid }
+		try
+		{
+			Invoke-Checked xcrun simctl bootstatus $Device.udid -b
+			Invoke-Checked xcrun simctl install $Device.udid $App
+			# --console blocks until the app exits, passing on what it prints.
+			return @(xcrun simctl launch --console --terminate-running-process $Device.udid 'com.github.endlessl00p.webgpu-dawn.smoke' 2>&1 |
+				ForEach-Object { "$_" })
+		}
+		finally
+		{
+			if (-not $Booted) { xcrun simctl shutdown $Device.udid 2>&1 | Out-Null }
+		}
+	}
+	if (Test-AndroidPlatform $Platform)
+	{
+		$Abi = if ($Platform -eq 'android-arm64') { 'arm64-v8a' } else { 'x86_64' }
+		$DeviceAbis = "$(adb shell getprop ro.product.cpu.abilist)".Trim()
+		if ($LASTEXITCODE -ne 0) { throw 'No Android device or emulator: adb could not reach one.' }
+		if (($DeviceAbis -split ',') -notcontains $Abi) { throw "The device runs $DeviceAbis, not $Abi." }
+		$Remote = '/data/local/tmp/webgpu-dawn-smoke'
+		Invoke-Checked adb shell "rm -rf $Remote && mkdir -p $Remote"
+		Invoke-Checked adb push (Join-Path $Build 'smoke') "$Remote/smoke"
+		Invoke-Checked adb push (Join-Path $Build 'libwebgpu_dawn.so') "$Remote/libwebgpu_dawn.so"
+		# adb shell does not pass on the exit code of older devices: the test prints it.
+		$Output = @(adb shell "cd $Remote && chmod 755 smoke && LD_LIBRARY_PATH=. ./smoke; echo SMOKE_EXIT=`$?" 2>&1 | ForEach-Object { "$_" })
+		adb shell "rm -rf $Remote" 2>&1 | Out-Null
+		if (-not ($Output -match '^SMOKE_EXIT=0\s*$')) { $Output += 'SMOKE_FAIL: the test did not exit with 0' }
+		return $Output
+	}
+	$Executable = @("$Build/smoke", "$Build/smoke.exe", "$Build/Release/smoke.exe") |
+		Where-Object { Test-Path $_ } | Select-Object -First 1
+	if (-not $Executable) { throw 'The smoke test was not built.' }
+	$Output = @(& $Executable 2>&1 | ForEach-Object { "$_" })
+	if ($LASTEXITCODE -ne 0) { $Output += "SMOKE_FAIL: exit code $LASTEXITCODE" }
+	return $Output
+}
 
 $Work = Join-Path ([IO.Path]::GetTempPath()) ('webgpu-dawn-smoke-' + [IO.Path]::GetRandomFileName())
 try
@@ -32,16 +107,21 @@ try
 	Expand-Archive -Path $Archive -DestinationPath $Root
 	Get-Content (Join-Path $Root 'VERSIONS') | Write-Host
 
+	# Built as the archive was, from the platform's preset; Dawn_DIR, since a cross-compiling toolchain
+	# looks for packages only under its own sysroot.
 	$Build = Join-Path $Work 'build'
-	Invoke-Checked cmake -S tests/smoke -B $Build "-DCMAKE_PREFIX_PATH=$Root" -DCMAKE_BUILD_TYPE=Release
+	$Arguments = @(Get-PresetArguments $Platform) + @("-DDawn_DIR=$Root/lib/cmake/Dawn")
+	Invoke-Checked cmake -S tests/smoke -B $Build @Arguments
 	Invoke-Checked cmake --build $Build --config Release
-	$Executable = @("$Build/smoke", "$Build/smoke.exe", "$Build/Release/smoke.exe") |
-		Where-Object { Test-Path $_ } | Select-Object -First 1
-	if (-not $Executable) { throw 'The smoke test was not built.' }
+	if ($BuildOnly)
+	{
+		Write-Host "BUILT: $Archive (not run on $Platform)"
+		exit 0
+	}
 
-	$Output = & $Executable 2>&1 | ForEach-Object { "$_" }
+	$Output = Invoke-Smoke $Build
 	$Output | Write-Host
-	if ($LASTEXITCODE -ne 0 -or -not ($Output -match 'SMOKE_PASS'))
+	if (($Output -match 'SMOKE_FAIL') -or -not ($Output -match 'SMOKE_PASS'))
 	{
 		Write-Host "FAIL: $Archive"
 		exit 1
