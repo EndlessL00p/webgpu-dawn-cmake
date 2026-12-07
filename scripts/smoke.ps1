@@ -67,9 +67,30 @@ function Invoke-Smoke([string] $Build)
 		{
 			Invoke-Checked xcrun simctl bootstatus $Device.udid -b
 			Invoke-Checked xcrun simctl install $Device.udid $App
-			# --console blocks until the app exits, passing on what it prints.
-			return @(xcrun simctl launch --console --terminate-running-process $Device.udid 'com.github.endlessl00p.webgpu-dawn.smoke' 2>&1 |
-				ForEach-Object { "$_" })
+			# What the app prints goes to files here, which the simulator shares with the Mac: --console,
+			# which passes it on directly, sometimes attaches too late and passes on nothing. The app is
+			# done when it prints SMOKE_PASS or SMOKE_FAIL; its output is buffered until it exits.
+			$Log = Join-Path $Build 'smoke-stdout.txt'
+			$Errors = Join-Path $Build 'smoke-stderr.txt'
+			Remove-Item $Log, $Errors -ErrorAction SilentlyContinue
+			Invoke-Checked xcrun simctl launch --terminate-running-process "--stdout=$Log" "--stderr=$Errors" $Device.udid 'com.github.endlessl00p.webgpu-dawn.smoke'
+			$Deadline = (Get-Date).AddMinutes(3)
+			while ((Get-Date) -lt $Deadline)
+			{
+				if ((Test-Path $Log) -and (Select-String -Path $Log -Pattern '^SMOKE_(PASS|FAIL)' -Quiet)) { break }
+				Start-Sleep -Seconds 2
+			}
+			Start-Sleep -Seconds 1
+			$Output = @($Log, $Errors | Where-Object { Test-Path $_ } | ForEach-Object { Get-Content $_ })
+			if (-not ($Output -match '^SMOKE_(PASS|FAIL)'))
+			{
+				$Output += 'SMOKE_FAIL: the app printed no result within 3 minutes'
+				# A crash leaves a report on the Mac.
+				Get-ChildItem (Join-Path $HOME 'Library/Logs/DiagnosticReports') -Filter 'smoke*' -ErrorAction SilentlyContinue |
+					Sort-Object LastWriteTime -Descending | Select-Object -First 1 |
+					ForEach-Object { $Output += "crash report $($_.Name):"; $Output += @(Get-Content $_.FullName -TotalCount 60) }
+			}
+			return $Output
 		}
 		finally
 		{
