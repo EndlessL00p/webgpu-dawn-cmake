@@ -83,10 +83,14 @@ function Get-PresetArguments([string] $Platform)
 # The Android NDK's llvm tool of that name, such as llvm-readelf.
 function Get-NdkTool([string] $Name)
 {
-	$Tool = Get-ChildItem -Path (Join-Path $env:ANDROID_NDK_ROOT 'toolchains/llvm/prebuilt/*/bin') -Filter $Name -ErrorAction SilentlyContinue |
-		Select-Object -First 1
-	if (-not $Tool) { throw "$Name was not found in the NDK at $env:ANDROID_NDK_ROOT." }
-	return $Tool.FullName
+	# The prebuilt folder is named for the host (linux-x86_64, darwin-x86_64): a wildcard path names
+	# the folders it matches, not what is in them, so each is looked in.
+	foreach ($Bin in @(Resolve-Path -Path (Join-Path $env:ANDROID_NDK_ROOT 'toolchains/llvm/prebuilt/*/bin') -ErrorAction SilentlyContinue))
+	{
+		$Tool = Join-Path $Bin.Path $Name
+		if (Test-Path -LiteralPath $Tool) { return $Tool }
+	}
+	throw "$Name was not found in the NDK at $env:ANDROID_NDK_ROOT."
 }
 
 # Enters a Visual Studio developer environment for x64, unless cl is already on PATH.
