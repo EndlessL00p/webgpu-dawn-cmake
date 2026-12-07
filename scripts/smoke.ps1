@@ -73,7 +73,10 @@ function Invoke-Smoke([string] $Build)
 			$Log = Join-Path $Build 'smoke-stdout.txt'
 			$Errors = Join-Path $Build 'smoke-stderr.txt'
 			Remove-Item $Log, $Errors -ErrorAction SilentlyContinue
-			Invoke-Checked xcrun simctl launch --terminate-running-process "--stdout=$Log" "--stderr=$Errors" $Device.udid 'com.github.endlessl00p.webgpu-dawn.smoke'
+			$Launched = "$(xcrun simctl launch --terminate-running-process "--stdout=$Log" "--stderr=$Errors" $Device.udid 'com.github.endlessl00p.webgpu-dawn.smoke')"
+			if ($LASTEXITCODE -ne 0) { throw "simctl launch failed: $Launched" }
+			# It prints <bundle id>: <process id>; a simulator's processes are the Mac's own.
+			$ProcessId = if ($Launched -match ':\s*(\d+)\s*$') { $Matches[1] } else { $null }
 			$Deadline = (Get-Date).AddMinutes(3)
 			while ((Get-Date) -lt $Deadline)
 			{
@@ -85,6 +88,13 @@ function Invoke-Smoke([string] $Build)
 			if (-not ($Output -match '^SMOKE_(PASS|FAIL)'))
 			{
 				$Output += 'SMOKE_FAIL: the app printed no result within 3 minutes'
+				# Where it is stuck, if it is still running.
+				if ($ProcessId -and (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue))
+				{
+					$Sample = Join-Path $Build 'smoke-sample.txt'
+					sample $ProcessId 2 -file $Sample 2>&1 | Out-Null
+					if (Test-Path $Sample) { $Output += "where process $ProcessId is:"; $Output += @(Get-Content $Sample -TotalCount 120) }
+				}
 				# A crash leaves a report on the Mac.
 				Get-ChildItem (Join-Path $HOME 'Library/Logs/DiagnosticReports') -Filter 'smoke*' -ErrorAction SilentlyContinue |
 					Sort-Object LastWriteTime -Descending | Select-Object -First 1 |

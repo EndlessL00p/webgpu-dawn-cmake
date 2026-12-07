@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -122,11 +123,19 @@ static void OnPopErrorScope(WGPUPopErrorScopeStatus Status, WGPUErrorType Type, 
 	State->Done = 1;
 }
 
-static void Wait(WGPUInstance Instance, SmokeState* State)
+// Waits for the callback of what was just asked for, for at most a minute: a test that hangs says
+// where and exits, rather than being stopped from outside with nothing printed.
+static void Wait(WGPUInstance Instance, SmokeState* State, const char* What)
 {
+	const time_t Start = time(NULL);
 	while (!State->Done)
 	{
 		wgpuInstanceProcessEvents(Instance);
+		if (difftime(time(NULL), Start) > 60.0)
+		{
+			printf("SMOKE_FAIL: no answer within a minute to %s\n", What);
+			exit(1);
+		}
 	}
 	State->Done = 0;
 }
@@ -149,12 +158,17 @@ static WGPUAdapter RequestAdapter(WGPUInstance Instance, SmokeState* State, WGPU
 	State->Adapter = NULL;
 	State->Message[0] = '\0';
 	wgpuInstanceRequestAdapter(Instance, &Options, Callback);
-	Wait(Instance, State);
+	Wait(Instance, State, Fallback ? "the request for the fallback adapter" : "the request for an adapter");
 	return State->Adapter;
 }
 
 int main(void)
 {
+	// Each line as it is printed, so a test stopped from outside still shows how far it got (the
+	// iOS simulator's output goes to a file, which is otherwise written only at exit).
+	setvbuf(stdout, NULL, _IONBF, 0);
+	printf("smoke: started\n");
+
 	SmokeState State;
 	memset(&State, 0, sizeof(State));
 
@@ -202,7 +216,7 @@ int main(void)
 	DeviceCallback.callback = OnDevice;
 	DeviceCallback.userdata1 = &State;
 	wgpuAdapterRequestDevice(Adapter, &DeviceDescriptor, DeviceCallback);
-	Wait(Instance, &State);
+	Wait(Instance, &State, "the request for a device");
 	const WGPUDevice Device = State.Device;
 	if (!Device)
 	{
@@ -230,7 +244,7 @@ int main(void)
 	ScopeCallback.callback = OnPopErrorScope;
 	ScopeCallback.userdata1 = &State;
 	wgpuDevicePopErrorScope(Device, ScopeCallback);
-	Wait(Instance, &State);
+	Wait(Instance, &State, "popping the pipeline's error scope");
 	if (!Pipeline || State.ErrorCount > 0)
 	{
 		return Fail("creating a compute pipeline failed", &State);

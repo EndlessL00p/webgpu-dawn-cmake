@@ -169,7 +169,7 @@ jobs:
           if [ -f build.log ]; then
             LINES=$(grep -E ' error |error:|FAILED|fatal|Error:|Exception' build.log | grep -v 'warning' | head -n 25)
             [ -z "$LINES" ] && LINES=$(grep -v '^\s*$' build.log | tail -n 30)
-            TEXT=$(echo "$LINES" | cut -c1-400 | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')
+            TEXT=$(echo "$LINES" | cut -c1-400 | sed 's/%/%25/g' | awk 'BEGIN { ORS = "%0A" } 1')
             echo "::error title=Build failed (${{ matrix.platform }})::$TEXT"
           fi
 
@@ -262,11 +262,11 @@ jobs:
         shell: bash
         run: |
           if [ -f smoke.log ]; then
-            TAIL=$(grep -v '^\s*$' smoke.log | tail -n 60 | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')
+            TAIL=$(grep -v '^\s*$' smoke.log | tail -n 60 | sed 's/%/%25/g' | awk 'BEGIN { ORS = "%0A" } 1')
             echo "::error title=Smoke test failed (${{ matrix.platform }})::$TAIL"
           fi
           if [ -f emulator.log ]; then
-            TAIL=$(grep -v '^\s*$' emulator.log | tail -n 30 | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')
+            TAIL=$(grep -v '^\s*$' emulator.log | tail -n 30 | sed 's/%/%25/g' | awk 'BEGIN { ORS = "%0A" } 1')
             echo "::error title=Emulator log (${{ matrix.platform }})::$TAIL"
           fi
 
