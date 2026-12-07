@@ -26,7 +26,7 @@
 	Mac, with the Android NDK in ANDROID_NDK_ROOT. Defaults to this machine's own platform.
 
 .PARAMETER Version
-	The archive's version label, such as v20261027.184652-1. Defaults to dev.
+	The archive's version label, such as v20261204.172925-1. Defaults to dev.
 
 .PARAMETER BuildDir
 	The build folder. Defaults to build. Dawn's dependencies nest deeply, so on Windows a short path
@@ -36,7 +36,7 @@
 	Linux only: fail if the library needs a newer glibc than this, such as 2.28.
 
 .EXAMPLE
-	./scripts/build.ps1 -Version v20261027.184652-1 -BuildDir C:/b
+	./scripts/build.ps1 -Version v20261204.172925-1 -BuildDir C:/b
 
 .EXAMPLE
 	ANDROID_NDK_ROOT=~/Android/Sdk/ndk/28.2.13676358 ./scripts/build.ps1 -Platform android-arm64

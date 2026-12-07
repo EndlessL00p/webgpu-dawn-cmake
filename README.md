@@ -47,7 +47,7 @@ VERSIONS                       the exact Dawn release and commit, compiler and p
 ```cmake
 include(FetchContent)
 FetchContent_Declare(dawn-prebuilt
-	URL https://github.com/EndlessL00p/webgpu-dawn-cmake/releases/download/v20261027.184652-1/webgpu-dawn-v20261027.184652-1-linux-x64.zip
+	URL https://github.com/EndlessL00p/webgpu-dawn-cmake/releases/download/v20261204.172925-1/webgpu-dawn-v20261204.172925-1-linux-x64.zip
 	URL_HASH SHA256=<from the release's SHA256SUMS>)
 FetchContent_MakeAvailable(dawn-prebuilt)
 find_package(Dawn CONFIG REQUIRED PATHS "${dawn-prebuilt_SOURCE_DIR}" NO_DEFAULT_PATH)
@@ -90,7 +90,7 @@ The same targets, built locally from Dawn's sources:
 include(FetchContent)
 FetchContent_Declare(webgpu-dawn-cmake
 	GIT_REPOSITORY https://github.com/EndlessL00p/webgpu-dawn-cmake.git
-	GIT_TAG v20261027.184652-1)
+	GIT_TAG v20261204.172925-1)
 FetchContent_MakeAvailable(webgpu-dawn-cmake)
 # dawn::webgpu_dawn and dawn_copy_runtime() now exist, as with an archive.
 ```
@@ -141,8 +141,8 @@ the device archives, iOS and Android arm64, are built against, since CI has no d
 
 ## Versioning
 
-Tags are `<Dawn release>-<packaging revision>`: `v20261027.184652-1` builds Dawn's release
-[`v20261027.184652`](https://github.com/google/dawn/releases/tag/v20261027.184652). A `-2` would
+Tags are `<Dawn release>-<packaging revision>`: `v20261204.172925-1` builds Dawn's release
+[`v20261204.172925`](https://github.com/google/dawn/releases/tag/v20261204.172925). A `-2` would
 change only the packaging. The browser side of WebGPU, Dawn's emdawnwebgpu port, is published by
 Google with each Dawn release (`emdawnwebgpu_pkg-<release>.zip`), so a project can pin both to the
 same Dawn release.

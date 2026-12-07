@@ -11,8 +11,8 @@
 cmake_minimum_required(VERSION 3.22)
 
 # The Dawn release this project builds: a tag of https://github.com/google/dawn/releases.
-# Archive tags are <DAWN_TAG>-<packaging revision>, such as v20261027.184652-1.
-set(DAWN_TAG "v20261027.184652" CACHE STRING "Dawn release tag to build")
+# Archive tags are <DAWN_TAG>-<packaging revision>, such as v20261204.172925-1.
+set(DAWN_TAG "v20261204.172925" CACHE STRING "Dawn release tag to build")
 
 project(webgpu-dawn-cmake LANGUAGES C CXX)
 
