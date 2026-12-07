@@ -234,8 +234,13 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
           IMAGE='system-images;android-34;google_apis;x86_64'
+          # One place for the AVD, for both tools: avdmanager follows XDG_CONFIG_HOME, which the runner
+          # sets, and the emulator does not, so without this it cannot find what avdmanager made.
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install platform-tools emulator "$IMAGE" > /dev/null
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force -n smoke -k "$IMAGE" -d pixel_6
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -qx smoke || { echo "The emulator cannot see the AVD in $ANDROID_AVD_HOME"; exit 1; }
           nohup "$ANDROID_HOME/emulator/emulator" -avd smoke -no-window -no-audio -no-boot-anim -no-snapshot \
             -gpu swiftshader_indirect -accel on > emulator.log 2>&1 &
           ADB="$ANDROID_HOME/platform-tools/adb"
