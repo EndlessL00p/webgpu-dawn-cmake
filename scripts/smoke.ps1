@@ -69,37 +69,56 @@ function Invoke-Smoke([string] $Build)
 			Invoke-Checked xcrun simctl install $Device.udid $App
 			# What the app prints goes to files here, which the simulator shares with the Mac: --console,
 			# which passes it on directly, sometimes attaches too late and passes on nothing. The app is
-			# done when it prints SMOKE_PASS or SMOKE_FAIL; its output is buffered until it exits.
-			$Log = Join-Path $Build 'smoke-stdout.txt'
-			$Errors = Join-Path $Build 'smoke-stderr.txt'
-			Remove-Item $Log, $Errors -ErrorAction SilentlyContinue
-			$Launched = "$(xcrun simctl launch --terminate-running-process "--stdout=$Log" "--stderr=$Errors" $Device.udid 'com.github.endlessl00p.webgpu-dawn.smoke')"
-			if ($LASTEXITCODE -ne 0) { throw "simctl launch failed: $Launched" }
-			# It prints <bundle id>: <process id>; a simulator's processes are the Mac's own.
-			$ProcessId = if ($Launched -match ':\s*(\d+)\s*$') { $Matches[1] } else { $null }
-			$Deadline = (Get-Date).AddMinutes(3)
-			while ((Get-Date) -lt $Deadline)
+			# done when it prints SMOKE_PASS or SMOKE_FAIL.
+			#
+			# On GitHub's runners the app sometimes prints nothing at all, not even its first line, and
+			# leaves no crash report, though the same app passes on other runs. So it is launched up to
+			# three times, and each attempt that gives no result records what the simulator logged
+			# about the app, and where it was if it is still running.
+			$Bundle = 'com.github.endlessl00p.webgpu-dawn.smoke'
+			$Output = @()
+			for ($Attempt = 1; $Attempt -le 3; ++$Attempt)
 			{
-				if ((Test-Path $Log) -and (Select-String -Path $Log -Pattern '^SMOKE_(PASS|FAIL)' -Quiet)) { break }
-				Start-Sleep -Seconds 2
-			}
-			Start-Sleep -Seconds 1
-			$Output = @($Log, $Errors | Where-Object { Test-Path $_ } | ForEach-Object { Get-Content $_ })
-			if (-not ($Output -match '^SMOKE_(PASS|FAIL)'))
-			{
-				$Output += 'SMOKE_FAIL: the app printed no result within 3 minutes'
-				# Where it is stuck, if it is still running.
-				if ($ProcessId -and (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue))
+				$Log = Join-Path $Build "smoke-stdout-$Attempt.txt"
+				$Errors = Join-Path $Build "smoke-stderr-$Attempt.txt"
+				$Started = Get-Date
+				$Launched = "$(xcrun simctl launch --terminate-running-process "--stdout=$Log" "--stderr=$Errors" $Device.udid $Bundle 2>&1)"
+				$Output += "attempt $Attempt, simctl launch: $Launched"
+				if ($LASTEXITCODE -ne 0) { Start-Sleep -Seconds 10; continue }
+				# It prints <bundle id>: <process id>; a simulator's processes are the Mac's own.
+				$ProcessId = if ($Launched -match ':\s*(\d+)\s*$') { $Matches[1] } else { $null }
+				$Deadline = $Started.AddSeconds(150)
+				while ((Get-Date) -lt $Deadline)
 				{
-					$Sample = Join-Path $Build 'smoke-sample.txt'
-					sample $ProcessId 2 -file $Sample 2>&1 | Out-Null
-					if (Test-Path $Sample) { $Output += "where process $ProcessId is:"; $Output += @(Get-Content $Sample -TotalCount 120) }
+					if ((Test-Path $Log) -and (Select-String -Path $Log -Pattern '^SMOKE_(PASS|FAIL)' -Quiet)) { break }
+					# Gone without a result: no use waiting longer.
+					if ($ProcessId -and ((Get-Date) - $Started).TotalSeconds -gt 10 -and -not (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue)) { break }
+					Start-Sleep -Seconds 2
 				}
-				# A crash leaves a report on the Mac.
-				Get-ChildItem (Join-Path $HOME 'Library/Logs/DiagnosticReports') -Filter 'smoke*' -ErrorAction SilentlyContinue |
-					Sort-Object LastWriteTime -Descending | Select-Object -First 1 |
+				Start-Sleep -Seconds 1
+				$Printed = @($Log, $Errors | Where-Object { Test-Path $_ } | ForEach-Object { Get-Content $_ })
+				$Output += $Printed
+				if ($Printed -match '^SMOKE_(PASS|FAIL)') { return $Output }
+
+				$Running = $ProcessId -and (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue)
+				$Output += "attempt ${Attempt}: no result; the app is $(if ($Running) { 'still running' } else { 'no longer running' })"
+				if ($Running)
+				{
+					$Sample = Join-Path $Build "smoke-sample-$Attempt.txt"
+					sample $ProcessId 2 -file $Sample 2>&1 | Out-Null
+					if (Test-Path $Sample) { $Output += "where process $ProcessId is:"; $Output += @(Get-Content $Sample -TotalCount 80) }
+				}
+				$Since = $Started.AddSeconds(-5).ToString('yyyy-MM-dd HH:mm:ss')
+				$Output += 'what the simulator logged about the app:'
+				$Output += @(xcrun simctl spawn $Device.udid log show --style compact --start $Since `
+					--predicate 'process == "smoke" OR eventMessage CONTAINS "webgpu-dawn.smoke"' 2>&1 |
+					Select-Object -Last 40 | ForEach-Object { "  $_" })
+				Get-ChildItem (Join-Path $HOME 'Library/Logs/DiagnosticReports') -ErrorAction SilentlyContinue |
+					Where-Object { $_.LastWriteTime -gt $Started -and $_.Name -like '*smoke*' } | Select-Object -First 1 |
 					ForEach-Object { $Output += "crash report $($_.Name):"; $Output += @(Get-Content $_.FullName -TotalCount 60) }
+				xcrun simctl terminate $Device.udid $Bundle 2>&1 | Out-Null
 			}
+			$Output += 'SMOKE_FAIL: the app gave no result in three attempts'
 			return $Output
 		}
 		finally

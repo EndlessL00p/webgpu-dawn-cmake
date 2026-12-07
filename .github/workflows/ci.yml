@@ -238,7 +238,15 @@ jobs:
           # sets, and the emulator does not, so without this it cannot find what avdmanager made.
           export ANDROID_AVD_HOME="$HOME/.android/avd"
           mkdir -p "$ANDROID_AVD_HOME"
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install platform-tools emulator "$IMAGE" > /dev/null
+          # Downloads now and then arrive broken ("Error on ZipFile unknown archive"): tried three times.
+          for TRY in 1 2 3; do
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install platform-tools emulator "$IMAGE" > sdkmanager.log 2>&1 || true
+            if ! grep -q 'An error occurred' sdkmanager.log && [ -d "$ANDROID_HOME/system-images/android-34/google_apis/x86_64" ]; then break; fi
+            cat sdkmanager.log | tail -5
+            [ "$TRY" = 3 ] && { echo "The emulator or its system image could not be installed"; exit 1; }
+            rm -rf "$ANDROID_HOME/system-images/android-34/google_apis/x86_64"
+            sleep 15
+          done
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force -n smoke -k "$IMAGE" -d pixel_6
           "$ANDROID_HOME/emulator/emulator" -list-avds | grep -qx smoke || { echo "The emulator cannot see the AVD in $ANDROID_AVD_HOME"; exit 1; }
           nohup "$ANDROID_HOME/emulator/emulator" -avd smoke -no-window -no-audio -no-boot-anim -no-snapshot \
@@ -254,7 +262,7 @@ jobs:
           ./scripts/smoke.ps1 -Archive (Get-ChildItem dist/*.zip | Select-Object -First 1).FullName -BuildOnly:$BuildOnly *>&1 |
             Tee-Object -FilePath smoke.log
           $Code = $LASTEXITCODE
-          $Summary = Get-Content smoke.log | Where-Object { $_ -match '^(backend|vendor|device|description|shader compiler|no hardware adapter|simulator|SMOKE_|BUILT)' }
+          $Summary = Get-Content smoke.log | Where-Object { $_ -match '^(backend|vendor|device|description|shader compiler|no hardware adapter|simulator|attempt|SMOKE_|BUILT)' }
           Write-Output "::notice title=Smoke test (${{ matrix.platform }})::$($Summary -join '%0A')"
           exit $Code
       - name: Report the failure
