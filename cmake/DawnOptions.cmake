@@ -25,8 +25,9 @@ set(TINT_BUILD_FUZZERS OFF CACHE BOOL "" FORCE)
 set(TINT_BUILD_IR_BINARY OFF CACHE BOOL "" FORCE)
 set(TINT_BUILD_GLSL_VALIDATOR OFF CACHE BOOL "" FORCE)
 
-# Backends: Direct3D 12 (and 11) on Windows, Metal on Apple platforms, Vulkan on Windows and Linux;
-# Dawn's defaults. OpenGL and OpenGL ES are left out of the desktop builds.
+# Backends: Direct3D 12 (and 11) on Windows, Metal on Apple platforms (macOS and iOS), Vulkan on
+# Windows, Linux and Android; Dawn's defaults. OpenGL and OpenGL ES are left out everywhere: Android
+# 10, the oldest Android these builds run on, guarantees Vulkan 1.1 on 64-bit devices.
 set(DAWN_ENABLE_DESKTOP_GL OFF CACHE BOOL "" FORCE)
 set(DAWN_ENABLE_OPENGLES OFF CACHE BOOL "" FORCE)
 
@@ -53,6 +54,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	# Surfaces for both Linux window systems.
 	set(DAWN_USE_X11 ON CACHE BOOL "" FORCE)
 	set(DAWN_USE_WAYLAND ON CACHE BOOL "" FORCE)
+endif()
+
+if(ANDROID)
+	# 16 KB pages, which Android 15 devices may use and Google Play requires of apps' native libraries.
+	# NDK r28 aligns to them by default; this keeps it so with an older NDK. A plain variable, as above.
+	string(APPEND CMAKE_SHARED_LINKER_FLAGS " -Wl,-z,max-page-size=16384")
 endif()
 
 # One layout on every platform: lib, not lib64. A plain variable, like the runtime above.

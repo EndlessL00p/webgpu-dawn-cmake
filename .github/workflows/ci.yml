@@ -24,6 +24,8 @@ concurrency:
 env:
   # The archive label: the tag on a release, dev otherwise.
   VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
+  # The Android NDK the Android archives are built with, and their smoke tests: r28c.
+  ANDROID_NDK_VERSION: '28.2.13676358'
 
 jobs:
   build:
@@ -43,9 +45,22 @@ jobs:
             container: dockcross/manylinux_2_28-x64:latest
             build-dir: build
             max-glibc: '2.28'
-          - platform: macos-arm64
+          # The Apple archives in one job, one after another: GitHub runs few macOS jobs at a time
+          # for an account, and drops one still waiting for a Mac after 15 minutes.
+          - platform: apple
+            platforms: macos-arm64 ios-arm64 iossimulator-arm64
             os: macos-15
             build-dir: build
+            cache-size: 8G
+          # Android is built on the Ubuntu host with the NDK, which brings its own sysroot.
+          - platform: android-arm64
+            os: ubuntu-24.04
+            build-dir: build
+            android: true
+          - platform: android-x64
+            os: ubuntu-24.04
+            build-dir: build
+            android: true
     runs-on: ${{ matrix.os }}
     container:
       image: ${{ matrix.container || '' }}
@@ -70,6 +85,18 @@ jobs:
           mkdir -p /opt/pwsh && tar -xzf /tmp/pwsh.tar.gz -C /opt/pwsh && ln -sf /opt/pwsh/pwsh /usr/local/bin/pwsh
           git config --global --add safe.directory '*'
 
+      - name: Free disk space and install Ninja on the Linux host
+        if: matrix.android
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Install the Android NDK
+        if: matrix.android
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ANDROID_NDK_VERSION" > /dev/null
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
+
       - name: Allow long paths
         if: runner.os == 'Windows'
         run: git config --system core.longpaths true
@@ -87,10 +114,11 @@ jobs:
         shell: bash
         run: |
           VERSION=v0.16.0
-          case "${{ matrix.platform }}" in
-            windows-x64) ASSET=sccache-$VERSION-x86_64-pc-windows-msvc; EXT=zip; HASH=b8514ed7552e148b0a032114f745118dcb801791adafafeaf9935e4bfb0edf1b ;;
-            linux-x64) ASSET=sccache-$VERSION-x86_64-unknown-linux-musl; EXT=tar.gz; HASH=aec995a83ad3dff3d14b6314e08858b7b73d35ca85a5bcf3d3a9ec07dee35588 ;;
-            macos-arm64) ASSET=sccache-$VERSION-aarch64-apple-darwin; EXT=tar.gz; HASH=ded590cae2c72042c61178632906bef62d635fa20d45f8b22110a2241f430960 ;;
+          # By the machine building, not the platform built for.
+          case "${{ runner.os }}" in
+            Windows) ASSET=sccache-$VERSION-x86_64-pc-windows-msvc; EXT=zip; HASH=b8514ed7552e148b0a032114f745118dcb801791adafafeaf9935e4bfb0edf1b ;;
+            Linux) ASSET=sccache-$VERSION-x86_64-unknown-linux-musl; EXT=tar.gz; HASH=aec995a83ad3dff3d14b6314e08858b7b73d35ca85a5bcf3d3a9ec07dee35588 ;;
+            macOS) ASSET=sccache-$VERSION-aarch64-apple-darwin; EXT=tar.gz; HASH=ded590cae2c72042c61178632906bef62d635fa20d45f8b22110a2241f430960 ;;
           esac
           FOLDER="$RUNNER_TEMP/sccache"
           mkdir -p "$FOLDER"
@@ -101,24 +129,29 @@ jobs:
           echo "$FOLDER/$ASSET" >> "$GITHUB_PATH"
           {
             echo "SCCACHE_DIR=$GITHUB_WORKSPACE/.sccache"
-            echo "SCCACHE_CACHE_SIZE=4G"
+            echo "SCCACHE_CACHE_SIZE=${{ matrix.cache-size || '4G' }}"
             echo "CMAKE_C_COMPILER_LAUNCHER=sccache"
             echo "CMAKE_CXX_COMPILER_LAUNCHER=sccache"
           } >> "$GITHUB_ENV"
 
+      # Each platform the job builds, in turn: the build folder is emptied between them, and the
+      # compiler cache kept. Each archive is summarised as it is made, since the next replaces the stage.
       - name: Build and package
         shell: pwsh
         run: |
-          ./scripts/build.ps1 -Version $env:VERSION -BuildDir '${{ matrix.build-dir }}' -MaxGlibc '${{ matrix.max-glibc }}' *>&1 |
-            Tee-Object -FilePath build.log
-          exit $LASTEXITCODE
-
-      - name: Summarise the archive
-        shell: pwsh
-        run: |
-          $Lines = @(Get-Content dist/stage/VERSIONS) + @(Get-ChildItem -Recurse -File dist/stage/bin, dist/stage/lib -ErrorAction SilentlyContinue |
-            Where-Object { $_.Extension -ne '.cmake' } | ForEach-Object { '{0}: {1:N1} MB' -f $_.Name, ($_.Length / 1MB) })
-          Write-Output "::notice title=Archive (${{ matrix.platform }})::$($Lines -join '%0A')"
+          foreach ($Platform in ('${{ matrix.platforms || matrix.platform }}' -split ' '))
+          {
+            Write-Output "::group::Build $Platform"
+            ./scripts/build.ps1 -Platform $Platform -Version $env:VERSION -BuildDir '${{ matrix.build-dir }}' -MaxGlibc '${{ matrix.max-glibc }}' *>&1 |
+              Tee-Object -FilePath build.log -Append
+            $Code = $LASTEXITCODE
+            Write-Output '::endgroup::'
+            if ($Code -ne 0) { exit $Code }
+            $Lines = @(Get-Content dist/stage/VERSIONS) + @(Get-ChildItem -Recurse -File dist/stage/bin, dist/stage/lib -ErrorAction SilentlyContinue |
+              Where-Object { $_.Extension -notin '.cmake', '.plist' } | ForEach-Object { '{0}: {1:N1} MB' -f $_.Name, ($_.Length / 1MB) })
+            Write-Output "::notice title=Archive ($Platform)::$($Lines -join '%0A')"
+            Remove-Item -Recurse -Force '${{ matrix.build-dir }}' -ErrorAction SilentlyContinue
+          }
       - name: Show compiler cache statistics
         if: always()
         shell: bash
@@ -139,7 +172,7 @@ jobs:
           if [ -f build.log ]; then
             LINES=$(grep -E ' error |error:|FAILED|fatal|Error:|Exception' build.log | grep -v 'warning' | head -n 25)
             [ -z "$LINES" ] && LINES=$(grep -v '^\s*$' build.log | tail -n 30)
-            TEXT=$(echo "$LINES" | cut -c1-400 | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')
+            TEXT=$(echo "$LINES" | cut -c1-400 | sed 's/%/%25/g' | awk 'BEGIN { ORS = "%0A" } 1')
             echo "::error title=Build failed (${{ matrix.platform }})::$TEXT"
           fi
 
@@ -152,7 +185,10 @@ jobs:
           if-no-files-found: error
 
   # The archive on a clean machine, as a consumer gets it. Linux uses the oldest Ubuntu LTS still
-  # supported, with Mesa's software Vulkan driver; Windows uses WARP, its software Direct3D 12.
+  # supported, with Mesa's software Vulkan driver; Windows uses WARP, its software Direct3D 12. The
+  # iOS simulator archive runs in a simulator, and the Android x64 one in an emulator, with
+  # SwiftShader's Vulkan. The device archives, iOS and Android arm64, have nothing here to run on:
+  # their test is built and linked against them.
   smoke:
     name: Smoke test (${{ matrix.platform }})
     needs: build
@@ -164,10 +200,20 @@ jobs:
             os: windows-2025
           - platform: linux-x64
             os: ubuntu-22.04
-          - platform: macos-arm64
+          # The three Apple archives in one job, as they are built.
+          - platform: apple
+            platforms: macos-arm64 ios-arm64 iossimulator-arm64
             os: macos-15
+          - platform: android-arm64
+            os: ubuntu-24.04
+            android: true
+            build-only: true
+          - platform: android-x64
+            os: ubuntu-24.04
+            android: true
+            emulator: true
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -175,23 +221,71 @@ jobs:
           name: ${{ matrix.platform }}
           path: dist
       - name: Install a software Vulkan driver
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !matrix.android
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan1
+      - name: Install the Android NDK
+        if: matrix.android
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ANDROID_NDK_VERSION" > /dev/null
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
+      # An x86_64 emulator, which the host runs at full speed with KVM.
+      - name: Start an Android emulator
+        if: matrix.emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          IMAGE='system-images;android-34;google_apis;x86_64'
+          # One place for the AVD, for both tools: avdmanager follows XDG_CONFIG_HOME, which the runner
+          # sets, and the emulator does not, so without this it cannot find what avdmanager made.
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          # Downloads now and then arrive broken ("Error on ZipFile unknown archive"): tried three times.
+          for TRY in 1 2 3; do
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install platform-tools emulator "$IMAGE" > sdkmanager.log 2>&1 || true
+            if ! grep -q 'An error occurred' sdkmanager.log && [ -d "$ANDROID_HOME/system-images/android-34/google_apis/x86_64" ]; then break; fi
+            cat sdkmanager.log | tail -5
+            [ "$TRY" = 3 ] && { echo "The emulator or its system image could not be installed"; exit 1; }
+            rm -rf "$ANDROID_HOME/system-images/android-34/google_apis/x86_64"
+            sleep 15
+          done
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force -n smoke -k "$IMAGE" -d pixel_6
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -qx smoke || { echo "The emulator cannot see the AVD in $ANDROID_AVD_HOME"; exit 1; }
+          nohup "$ANDROID_HOME/emulator/emulator" -avd smoke -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -accel on > emulator.log 2>&1 &
+          ADB="$ANDROID_HOME/platform-tools/adb"
+          timeout 600 "$ADB" wait-for-device
+          timeout 600 bash -c "until [ \"\$('$ADB' shell getprop sys.boot_completed | tr -d '\r')\" = 1 ]; do sleep 5; done"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
       - name: Smoke test
         shell: pwsh
         run: |
-          ./scripts/smoke.ps1 -Archive (Get-ChildItem dist/*.zip | Select-Object -First 1).FullName *>&1 | Tee-Object -FilePath smoke.log
-          $Code = $LASTEXITCODE
-          $Summary = Get-Content smoke.log | Where-Object { $_ -match '^(backend|vendor|device|description|shader compiler|no hardware adapter|SMOKE_)' }
-          Write-Output "::notice title=Smoke test (${{ matrix.platform }})::$($Summary -join '%0A')"
-          exit $Code
+          # Each archive the job tests, in turn; each is tested whatever the one before did.
+          $BuildOnly = '${{ matrix.build-only }}' -eq 'true'
+          $Failed = @()
+          foreach ($Platform in ('${{ matrix.platforms || matrix.platform }}' -split ' '))
+          {
+            $Archive = (Get-ChildItem "dist/*-$Platform.zip" | Select-Object -First 1).FullName
+            Write-Output "::group::Smoke test $Platform"
+            ./scripts/smoke.ps1 -Archive $Archive -BuildOnly:$BuildOnly *>&1 | Tee-Object -FilePath "smoke-$Platform.log"
+            $Code = $LASTEXITCODE
+            Write-Output '::endgroup::'
+            Get-Content "smoke-$Platform.log" | Add-Content smoke.log
+            $Summary = Get-Content "smoke-$Platform.log" | Where-Object { $_ -match '^(backend|vendor|device|description|shader compiler|no hardware adapter|simulator|attempt|SMOKE_|BUILT)' }
+            Write-Output "::notice title=Smoke test ($Platform)::$($Summary -join '%0A')"
+            if ($Code -ne 0) { $Failed += $Platform }
+          }
+          if ($Failed) { Write-Output "Failed: $($Failed -join ', ')"; exit 1 }
       - name: Report the failure
         if: failure()
         shell: bash
         run: |
           if [ -f smoke.log ]; then
-            TAIL=$(grep -v '^\s*$' smoke.log | tail -n 60 | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')
+            TAIL=$(grep -v '^\s*$' smoke.log | tail -n 60 | sed 's/%/%25/g' | awk 'BEGIN { ORS = "%0A" } 1')
             echo "::error title=Smoke test failed (${{ matrix.platform }})::$TAIL"
+          fi
+          if [ -f emulator.log ]; then
+            TAIL=$(grep -v '^\s*$' emulator.log | tail -n 30 | sed 's/%/%25/g' | awk 'BEGIN { ORS = "%0A" } 1')
+            echo "::error title=Emulator log (${{ matrix.platform }})::$TAIL"
           fi
 
   release:
@@ -214,4 +308,4 @@ jobs:
           cat dist/*.zip.sha256 > dist/SHA256SUMS
           DAWN_TAG="${TAG%-*}"
           gh release create "$TAG" dist/*.zip dist/SHA256SUMS --repo "${{ github.repository }}" --verify-tag --title "$TAG" \
-            --notes "Dawn [$DAWN_TAG](https://github.com/google/dawn/releases/tag/$DAWN_TAG) as a shared library with its C API, for Windows x64, Linux x64 and macOS arm64. Each archive's VERSIONS file records the exact Dawn commit and compiler, and LICENSES/ the notices of everything in it. Verify downloads against SHA256SUMS."
+            --notes "Dawn [$DAWN_TAG](https://github.com/google/dawn/releases/tag/$DAWN_TAG) as a shared library with its C API, for Windows x64, Linux x64, macOS arm64, iOS arm64 (devices and the simulator, as a framework) and Android arm64 and x64. Each archive's VERSIONS file records the exact Dawn commit and compiler, and LICENSES/ the notices of everything in it. Verify downloads against SHA256SUMS."
