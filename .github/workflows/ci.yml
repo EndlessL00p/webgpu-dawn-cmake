@@ -45,15 +45,13 @@ jobs:
             container: dockcross/manylinux_2_28-x64:latest
             build-dir: build
             max-glibc: '2.28'
-          - platform: macos-arm64
+          # The Apple archives in one job, one after another: GitHub runs few macOS jobs at a time
+          # for an account, and drops one still waiting for a Mac after 15 minutes.
+          - platform: apple
+            platforms: macos-arm64 ios-arm64 iossimulator-arm64
             os: macos-15
             build-dir: build
-          - platform: ios-arm64
-            os: macos-15
-            build-dir: build
-          - platform: iossimulator-arm64
-            os: macos-15
-            build-dir: build
+            cache-size: 8G
           # Android is built on the Ubuntu host with the NDK, which brings its own sysroot.
           - platform: android-arm64
             os: ubuntu-24.04
@@ -131,24 +129,29 @@ jobs:
           echo "$FOLDER/$ASSET" >> "$GITHUB_PATH"
           {
             echo "SCCACHE_DIR=$GITHUB_WORKSPACE/.sccache"
-            echo "SCCACHE_CACHE_SIZE=4G"
+            echo "SCCACHE_CACHE_SIZE=${{ matrix.cache-size || '4G' }}"
             echo "CMAKE_C_COMPILER_LAUNCHER=sccache"
             echo "CMAKE_CXX_COMPILER_LAUNCHER=sccache"
           } >> "$GITHUB_ENV"
 
+      # Each platform the job builds, in turn: the build folder is emptied between them, and the
+      # compiler cache kept. Each archive is summarised as it is made, since the next replaces the stage.
       - name: Build and package
         shell: pwsh
         run: |
-          ./scripts/build.ps1 -Platform '${{ matrix.platform }}' -Version $env:VERSION -BuildDir '${{ matrix.build-dir }}' -MaxGlibc '${{ matrix.max-glibc }}' *>&1 |
-            Tee-Object -FilePath build.log
-          exit $LASTEXITCODE
-
-      - name: Summarise the archive
-        shell: pwsh
-        run: |
-          $Lines = @(Get-Content dist/stage/VERSIONS) + @(Get-ChildItem -Recurse -File dist/stage/bin, dist/stage/lib -ErrorAction SilentlyContinue |
-            Where-Object { $_.Extension -notin '.cmake', '.plist' } | ForEach-Object { '{0}: {1:N1} MB' -f $_.Name, ($_.Length / 1MB) })
-          Write-Output "::notice title=Archive (${{ matrix.platform }})::$($Lines -join '%0A')"
+          foreach ($Platform in ('${{ matrix.platforms || matrix.platform }}' -split ' '))
+          {
+            Write-Output "::group::Build $Platform"
+            ./scripts/build.ps1 -Platform $Platform -Version $env:VERSION -BuildDir '${{ matrix.build-dir }}' -MaxGlibc '${{ matrix.max-glibc }}' *>&1 |
+              Tee-Object -FilePath build.log -Append
+            $Code = $LASTEXITCODE
+            Write-Output '::endgroup::'
+            if ($Code -ne 0) { exit $Code }
+            $Lines = @(Get-Content dist/stage/VERSIONS) + @(Get-ChildItem -Recurse -File dist/stage/bin, dist/stage/lib -ErrorAction SilentlyContinue |
+              Where-Object { $_.Extension -notin '.cmake', '.plist' } | ForEach-Object { '{0}: {1:N1} MB' -f $_.Name, ($_.Length / 1MB) })
+            Write-Output "::notice title=Archive ($Platform)::$($Lines -join '%0A')"
+            Remove-Item -Recurse -Force '${{ matrix.build-dir }}' -ErrorAction SilentlyContinue
+          }
       - name: Show compiler cache statistics
         if: always()
         shell: bash
@@ -197,11 +200,9 @@ jobs:
             os: windows-2025
           - platform: linux-x64
             os: ubuntu-22.04
-          - platform: macos-arm64
-            os: macos-15
-          - platform: ios-arm64
-            os: macos-15
-          - platform: iossimulator-arm64
+          # The three Apple archives in one job, as they are built.
+          - platform: apple
+            platforms: macos-arm64 ios-arm64 iossimulator-arm64
             os: macos-15
           - platform: android-arm64
             os: ubuntu-24.04
@@ -258,13 +259,22 @@ jobs:
       - name: Smoke test
         shell: pwsh
         run: |
+          # Each archive the job tests, in turn; each is tested whatever the one before did.
           $BuildOnly = '${{ matrix.build-only }}' -eq 'true'
-          ./scripts/smoke.ps1 -Archive (Get-ChildItem dist/*.zip | Select-Object -First 1).FullName -BuildOnly:$BuildOnly *>&1 |
-            Tee-Object -FilePath smoke.log
-          $Code = $LASTEXITCODE
-          $Summary = Get-Content smoke.log | Where-Object { $_ -match '^(backend|vendor|device|description|shader compiler|no hardware adapter|simulator|attempt|SMOKE_|BUILT)' }
-          Write-Output "::notice title=Smoke test (${{ matrix.platform }})::$($Summary -join '%0A')"
-          exit $Code
+          $Failed = @()
+          foreach ($Platform in ('${{ matrix.platforms || matrix.platform }}' -split ' '))
+          {
+            $Archive = (Get-ChildItem "dist/*-$Platform.zip" | Select-Object -First 1).FullName
+            Write-Output "::group::Smoke test $Platform"
+            ./scripts/smoke.ps1 -Archive $Archive -BuildOnly:$BuildOnly *>&1 | Tee-Object -FilePath "smoke-$Platform.log"
+            $Code = $LASTEXITCODE
+            Write-Output '::endgroup::'
+            Get-Content "smoke-$Platform.log" | Add-Content smoke.log
+            $Summary = Get-Content "smoke-$Platform.log" | Where-Object { $_ -match '^(backend|vendor|device|description|shader compiler|no hardware adapter|simulator|attempt|SMOKE_|BUILT)' }
+            Write-Output "::notice title=Smoke test ($Platform)::$($Summary -join '%0A')"
+            if ($Code -ne 0) { $Failed += $Platform }
+          }
+          if ($Failed) { Write-Output "Failed: $($Failed -join ', ')"; exit 1 }
       - name: Report the failure
         if: failure()
         shell: bash

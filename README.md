@@ -132,7 +132,8 @@ Dawn compiled it with DXC. For iOS and Android it is built with the archive's pr
 CI runs exactly these scripts. Release archives are only built by CI from a tag:
 - Windows on Windows Server 2025;
 - Linux in the manylinux 2.28 container that Dawn's own releases use;
-- macOS and iOS on macOS 15;
+- macOS and iOS on macOS 15, in one job that builds the three in turn, since GitHub runs few
+  macOS jobs at a time;
 - Android on Ubuntu 24.04 with the NDK.
 
 Each is smoke-tested on a clean machine before the release is published. The iOS simulator archive
