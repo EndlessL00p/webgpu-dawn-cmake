@@ -67,22 +67,27 @@ function Invoke-Smoke([string] $Build)
 		{
 			Invoke-Checked xcrun simctl bootstatus $Device.udid -b
 			Invoke-Checked xcrun simctl install $Device.udid $App
-			# What the app prints goes to files here, which the simulator shares with the Mac: --console,
-			# which passes it on directly, sometimes attaches too late and passes on nothing. The app is
-			# done when it prints SMOKE_PASS or SMOKE_FAIL.
+			# What the app prints is written to a file in its own container, which the simulator keeps
+			# on the Mac at the same path, and read there. simctl's --console and --stdout both pass on
+			# the app's output to the Mac, and on GitHub's runners both often passed on nothing while
+			# the simulator's log showed the app running to the end.
 			#
-			# On GitHub's runners the app sometimes prints nothing at all, not even its first line, and
-			# leaves no crash report, though the same app passes on other runs. So it is launched up to
-			# three times, and each attempt that gives no result records what the simulator logged
-			# about the app, and where it was if it is still running.
+			# The app is launched up to three times; each attempt that gives no result records what
+			# the simulator logged about the app, and where it was if it is still running.
 			$Bundle = 'com.github.endlessl00p.webgpu-dawn.smoke'
+			$Container = "$(xcrun simctl get_app_container $Device.udid $Bundle data)".Trim()
+			if (-not $Container -or -not (Test-Path $Container)) { throw "The app's data container was not found: '$Container'." }
 			$Output = @()
 			for ($Attempt = 1; $Attempt -le 3; ++$Attempt)
 			{
-				$Log = Join-Path $Build "smoke-stdout-$Attempt.txt"
-				$Errors = Join-Path $Build "smoke-stderr-$Attempt.txt"
+				$Log = Join-Path $Container "tmp/smoke-output-$Attempt.txt"
+				New-Item -ItemType Directory -Force (Split-Path $Log) | Out-Null
+				Remove-Item $Log -ErrorAction SilentlyContinue
 				$Started = Get-Date
-				$Launched = "$(xcrun simctl launch --terminate-running-process "--stdout=$Log" "--stderr=$Errors" $Device.udid $Bundle 2>&1)"
+				# simctl passes SIMCTL_CHILD_<name> to the app as <name>.
+				$env:SIMCTL_CHILD_SMOKE_OUTPUT = $Log
+				$Launched = "$(xcrun simctl launch --terminate-running-process $Device.udid $Bundle 2>&1)"
+				Remove-Item Env:SIMCTL_CHILD_SMOKE_OUTPUT
 				$Output += "attempt $Attempt, simctl launch: $Launched"
 				if ($LASTEXITCODE -ne 0) { Start-Sleep -Seconds 10; continue }
 				# It prints <bundle id>: <process id>; a simulator's processes are the Mac's own.
@@ -96,12 +101,12 @@ function Invoke-Smoke([string] $Build)
 					Start-Sleep -Seconds 2
 				}
 				Start-Sleep -Seconds 1
-				$Printed = @($Log, $Errors | Where-Object { Test-Path $_ } | ForEach-Object { Get-Content $_ })
+				$Printed = if (Test-Path $Log) { @(Get-Content $Log) } else { @() }
 				$Output += $Printed
 				if ($Printed -match '^SMOKE_(PASS|FAIL)') { return $Output }
 
 				$Running = $ProcessId -and (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue)
-				$Output += "attempt ${Attempt}: no result; the app is $(if ($Running) { 'still running' } else { 'no longer running' })"
+				$Output += "attempt ${Attempt}: no result; the app is $(if ($Running) { 'still running' } else { 'no longer running' }); its output file $(if (Test-Path $Log) { 'exists' } else { 'does not exist' })"
 				if ($Running)
 				{
 					$Sample = Join-Path $Build "smoke-sample-$Attempt.txt"
@@ -111,8 +116,7 @@ function Invoke-Smoke([string] $Build)
 				$Since = $Started.AddSeconds(-5).ToString('yyyy-MM-dd HH:mm:ss')
 				$Output += 'what the simulator logged about the app:'
 				$Output += @(xcrun simctl spawn $Device.udid log show --style compact --start $Since `
-					--predicate 'process == "smoke" OR eventMessage CONTAINS "webgpu-dawn.smoke"' 2>&1 |
-					Select-Object -Last 40 | ForEach-Object { "  $_" })
+					--predicate 'process == "smoke"' 2>&1 | Select-Object -Last 40 | ForEach-Object { "  $_" })
 				Get-ChildItem (Join-Path $HOME 'Library/Logs/DiagnosticReports') -ErrorAction SilentlyContinue |
 					Where-Object { $_.LastWriteTime -gt $Started -and $_.Name -like '*smoke*' } | Select-Object -First 1 |
 					ForEach-Object { $Output += "crash report $($_.Name):"; $Output += @(Get-Content $_.FullName -TotalCount 60) }

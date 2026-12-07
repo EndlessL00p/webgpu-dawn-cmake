@@ -164,8 +164,14 @@ static WGPUAdapter RequestAdapter(WGPUInstance Instance, SmokeState* State, WGPU
 
 int main(void)
 {
-	// Each line as it is printed, so a test stopped from outside still shows how far it got (the
-	// iOS simulator's output goes to a file, which is otherwise written only at exit).
+	// In the iOS simulator, what the app prints does not reliably reach the Mac: smoke.ps1 names a
+	// file in the app's own container instead, and reads it there.
+	const char* OutputFile = getenv("SMOKE_OUTPUT");
+	if (OutputFile != NULL && freopen(OutputFile, "w", stdout) == NULL)
+	{
+		return 1;
+	}
+	// Each line as it is printed, so a test stopped from outside still shows how far it got.
 	setvbuf(stdout, NULL, _IONBF, 0);
 	printf("smoke: started\n");
 
